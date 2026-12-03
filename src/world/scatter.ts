@@ -97,10 +97,11 @@ export function plantChance(kind: PlantKind, site: Site, place: PlaceContext): n
   // What the satellite sees: dark green means canopy, bright bare ground means sand or rock.
   const canopy = smoothstep(-0.02, 0.1, greenness) * (1 - smoothstep(90, 150, brightness));
   const vegetated = smoothstep(-0.05, 0.06, greenness) * (1 - smoothstep(170, 210, brightness));
+  const dryVeg = smoothstep(0.15, 0.3, saturation) * smoothstep(40, 70, brightness) * (1 - smoothstep(160, 200, brightness));
   let fit: number;
-  if (kind === 'grass') fit = vegetated;
+  if (kind === 'grass') fit = Math.max(vegetated, dryVeg);
   else if (kind === 'shrub') fit = 0.5 * vegetated + 0.5 * canopy;
-  else if (kind === 'acacia' || kind === 'cactus') fit = vegetated;
+  else if (kind === 'acacia' || kind === 'cactus') fit = Math.max(vegetated, dryVeg);
   else fit = canopy;
   return base * fit * (1 - steep) * (1 - bare);
 }
