@@ -250,10 +250,24 @@ function createCreatureMesh(species: NearbySpecies): THREE.Object3D {
     }
   }
 
+  const scale = groupScale(species.group);
+  group.scale.setScalar(scale);
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh) obj.castShadow = true;
   });
   return group;
+}
+
+function groupScale(group: TaxonGroup): number {
+  switch (group) {
+    case 'bird': return 3;
+    case 'mammal': return 4;
+    case 'fish': return 2.5;
+    case 'reptile': return 2;
+    case 'amphibian': return 2;
+    case 'insect': return 2;
+    default: return 3;
+  }
 }
 
 function groupColor(group: TaxonGroup): number {

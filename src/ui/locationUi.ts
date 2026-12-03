@@ -21,9 +21,9 @@ export interface LocationUiHandlers {
 }
 
 const HINTS: Record<CameraMode, string> = {
-  follow: 'WASD move · Shift run · Space jump / rise · C dive · E observe wildlife · drag to look · scroll to zoom · V documentary · G globe',
+  follow: 'WASD move · Shift run · Space jump · C dive · E observe · F car · drag look · scroll zoom · V camera · G globe',
   documentary: 'Auto camera · V scout · G globe',
-  scout: 'WASD fly · Space / C up and down · Shift fast · drag to look · click the ground, then R to move the player · V follow · G globe',
+  scout: 'WASD fly · Space / C up/down · Shift fast · drag look · click ground, R to move · V follow · G globe',
 };
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -34,6 +34,7 @@ export class LocationUi implements ExplorationHud {
   private readonly status: HTMLElement;
   private readonly breath: HTMLElement;
   private readonly breathFill: HTMLElement;
+  private readonly creatureHint: HTMLElement;
   private readonly cameraChip: HTMLElement;
   private readonly edge: HTMLElement;
   private readonly hint: HTMLElement;
@@ -67,7 +68,9 @@ export class LocationUi implements ExplorationHud {
     this.breath.append(el('span', '', 'Breath'), this.breathFill);
     this.breath.hidden = true;
     this.progress = el('p', 'place-progress');
-    heading.append(this.title, this.subtitle, this.status, this.progress, this.breath);
+    this.creatureHint = el('p', 'creature-hint');
+    this.creatureHint.hidden = true;
+    heading.append(this.title, this.subtitle, this.status, this.progress, this.creatureHint, this.breath);
     topbar.append(back, heading);
 
     // Top right: time of day.
@@ -151,6 +154,8 @@ export class LocationUi implements ExplorationHud {
     this.breath.hidden = s.breath === null;
     if (s.breath !== null) this.breathFill.style.width = `${Math.round(s.breath * 100)}%`;
     this.edge.hidden = !s.atEdge;
+    this.creatureHint.hidden = !s.nearbyCreature;
+    if (s.nearbyCreature) this.creatureHint.textContent = s.nearbyCreature;
     this.updateProgress();
   }
 

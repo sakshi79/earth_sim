@@ -25,7 +25,8 @@ export const sources = {
   wikipediaSummary: (title: string) =>
     `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
   nominatim: 'https://nominatim.openstreetmap.org',
-  overpass: 'https://overpass-api.de/api/interpreter',
+  osmMap: ((z, x, y) =>
+    `https://tile.openstreetmap.org/${z}/${x}/${y}.png`) satisfies TileUrl,
 } as const;
 
 /** The imagery used for zoomed-in globe tiles: Esri when a key is configured, otherwise Sentinel-2. */

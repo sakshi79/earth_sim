@@ -76,6 +76,13 @@ export function plantChance(kind: PlantKind, site: Site, place: PlaceContext): n
   const snow = brightness > 200 && saturation < 0.12;
   if (snow) return kind === 'rock' ? base * 0.5 : 0;
 
+  // Urban / built-up: gray, low-saturation, non-green pixels are pavement or buildings.
+  const urban = smoothstep(0.15, 0.05, saturation) * smoothstep(-0.02, -0.08, greenness);
+  if (urban > 0.5) return kind === 'rock' ? base * 0.08 * (1 - urban) : 0;
+
+  // Bare ground: bright and not green (sand, dry soil, exposed rock).
+  const bare = smoothstep(140, 190, brightness) * smoothstep(0.0, -0.1, greenness);
+
   // Altitude.
   const treeline = treelineM(place.lat);
   if (TREES.includes(kind) && site.height > treeline) return 0;
@@ -84,18 +91,18 @@ export function plantChance(kind: PlantKind, site: Site, place: PlaceContext): n
 
   // Slope: plants give way to bare rock on steep ground.
   const steep = smoothstep(0.7, 1.2, site.slope);
-  if (kind === 'rock') return Math.min(1, base * (0.5 + 1.5 * site.slope));
+  if (kind === 'rock') return Math.min(1, base * (0.5 + 1.5 * site.slope) * (1 - urban));
   if (TREES.includes(kind) && site.slope > 0.7) return 0;
 
   // What the satellite sees: dark green means canopy, bright bare ground means sand or rock.
-  const canopy = smoothstep(-0.06, 0.08, greenness) * (1 - smoothstep(90, 150, brightness));
-  const vegetated = (1 - smoothstep(150, 205, brightness)) * (greenness > -0.2 ? 1 : 0.3);
+  const canopy = smoothstep(-0.02, 0.1, greenness) * (1 - smoothstep(90, 150, brightness));
+  const vegetated = smoothstep(-0.05, 0.06, greenness) * (1 - smoothstep(170, 210, brightness));
   let fit: number;
   if (kind === 'grass') fit = vegetated;
   else if (kind === 'shrub') fit = 0.5 * vegetated + 0.5 * canopy;
-  else if (kind === 'acacia' || kind === 'cactus') fit = vegetated; // savanna and desert trees stand on bare ground
+  else if (kind === 'acacia' || kind === 'cactus') fit = vegetated;
   else fit = canopy;
-  return base * fit * (1 - steep);
+  return base * fit * (1 - steep) * (1 - bare);
 }
 
 /** Deterministic pseudo-random number in [0, 1) for an integer cell and seed. */

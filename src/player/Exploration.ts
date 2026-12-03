@@ -5,6 +5,7 @@ import { CameraRig, type CameraMode } from './cameraRig.ts';
 import { Input } from './input.ts';
 import { SEA_LEVEL, spawnState, stepPlayer, type MoveInput, type PlayerState } from './movement.ts';
 import { Player } from './Player.ts';
+import { Vehicle } from './Vehicle.ts';
 
 /** What the place screen shows about the player (implemented by ui/locationUi.ts). */
 export interface ExplorationHud {
@@ -24,6 +25,8 @@ export interface PlayerStatus {
   /** 0–1 while underwater, otherwise null. */
   breath: number | null;
   atEdge: boolean;
+  /** Name of nearest creature if within range, null otherwise. */
+  nearbyCreature: string | null;
 }
 
 const HUD_INTERVAL = 0.2;
@@ -39,7 +42,9 @@ export class Exploration {
   private readonly state: PlayerState;
   private readonly rig: CameraRig;
   private readonly marker: THREE.Mesh;
+  private readonly vehicle: Vehicle;
   private readonly speciesCard: SpeciesCard;
+  private driving = false;
   private observeLeft = 0;
   private hudLeft = 0;
 
@@ -51,22 +56,32 @@ export class Exploration {
     view.focus.set(this.state.x, this.state.y, this.state.z);
     this.rig = new CameraRig(view.camera, view.world, view.hasSea, this.state);
     this.input = new Input(view.domElement);
+    this.vehicle = new Vehicle();
     this.marker = createMarker();
     this.speciesCard = new SpeciesCard(view.domElement.parentElement!);
     this.speciesCard.setPlace(placeName);
-    view.scene.add(player.object, this.marker);
+    view.scene.add(player.object, this.vehicle.object, this.marker);
     hud.setCameraMode(this.rig.mode);
     view.onFrame = (dt) => this.frame(dt);
   }
 
   static async start(view: LocationView, hud: ExplorationHud, placeName = ''): Promise<Exploration> {
-    return new Exploration(view, hud, await Player.create(), placeName);
+    const exploration = new Exploration(view, hud, await Player.create(), placeName);
+    view.mapReady.then(() => {
+      const sp = view.spawnPoint;
+      if (sp.x !== 0 || sp.z !== 0) {
+        const heading = exploration.state.heading;
+        Object.assign(exploration.state, spawnState(sp.x, sp.z, view.world), { heading });
+      }
+    });
+    return exploration;
   }
 
   dispose(): void {
     this.view.onFrame = null;
     this.input.dispose();
     this.player.dispose();
+    this.vehicle.dispose();
     this.speciesCard.hide();
     this.marker.removeFromParent();
   }
@@ -78,6 +93,11 @@ export class Exploration {
     this.rig.orbit(drag.dx, drag.dy);
     this.rig.zoom(input.takeZoom());
     if (input.wasPressed('KeyV')) this.hud.setCameraMode(this.rig.toggle(this.state));
+    if (input.wasPressed('KeyF') && this.state.mode !== 'swim') {
+      this.driving = !this.driving;
+      this.player.object.visible = !this.driving;
+      this.vehicle.object.visible = this.driving;
+    }
     if (input.wasPressed('KeyE') && this.state.mode === 'ground') {
       this.observeLeft = OBSERVE_SECONDS;
       this.tryObserveCreature();
@@ -87,15 +107,15 @@ export class Exploration {
     const move = input.move();
     if (this.rig.mode === 'follow') {
       const controls = this.observeLeft > 0 ? IDLE : { ...move, run: input.run(), up: input.up(), down: input.down() };
-      stepPlayer(this.state, { ...controls, forward: this.rig.forward() }, dt, this.view.world);
+      stepPlayer(this.state, { ...controls, driving: this.driving, forward: this.rig.forward() }, dt, this.view.world);
       this.applyVegetationCollision();
       this.rig.updateFollow(dt, this.state);
     } else if (this.rig.mode === 'documentary') {
-      stepPlayer(this.state, { ...IDLE, forward: this.rig.forward() }, dt, this.view.world);
+      stepPlayer(this.state, { ...IDLE, driving: this.driving, forward: this.rig.forward() }, dt, this.view.world);
       this.applyVegetationCollision();
       this.rig.updateDocumentary(dt, this.state);
     } else {
-      stepPlayer(this.state, { ...IDLE, forward: this.rig.forward() }, dt, this.view.world);
+      stepPlayer(this.state, { ...IDLE, driving: this.driving, forward: this.rig.forward() }, dt, this.view.world);
       this.applyVegetationCollision();
       this.rig.updateScout(dt, { ...move, up: input.up(), down: input.down(), fast: input.run() });
       this.handleScoutClicks();
@@ -103,6 +123,7 @@ export class Exploration {
     input.takeClick(); // clicks only matter in the scout camera
 
     this.player.update(dt, this.state, this.observeLeft > 0);
+    if (this.driving) this.vehicle.update(dt, this.state);
     // Vegetation and sun shadows centre on the player (on the scout camera's ground point when flying).
     if (this.rig.mode === 'scout') this.view.focus.set(camera0.x, this.view.world.heightAt(camera0.x, camera0.z), camera0.z);
     else this.view.focus.set(this.state.x, this.state.y, this.state.z);
@@ -160,10 +181,13 @@ export class Exploration {
     const { lat, lon } = this.view.latLonAt(s.x, s.z);
     let activity: string;
     if (s.mode === 'swim') activity = s.underwater ? 'Diving' : 'Swimming';
-    else if (s.mode === 'air') activity = 'Jumping';
+    else if (s.mode === 'air') activity = this.driving ? 'Driving' : 'Jumping';
+    else if (this.driving) activity = s.speed < 0.15 ? 'Parked' : 'Driving';
     else if (this.observeLeft > 0) activity = 'Observing';
     else activity = s.speed < 0.15 ? 'Standing' : s.speed < 3 ? 'Walking' : 'Running';
     const depth = SEA_LEVEL - (s.y + 1.6);
+    const creatures = this.view.creatures;
+    const nearby = creatures?.nearest(s.x, s.z, 30) ?? null;
     return {
       activity,
       level: s.underwater ? `Depth ${depth.toFixed(1)} m` : s.mode === 'swim' ? 'Sea level' : `${Math.round(ground).toLocaleString('en')} m`,
@@ -172,6 +196,7 @@ export class Exploration {
       facing: this.rig.headingDegrees(),
       breath: s.underwater ? s.breath : null,
       atEdge: s.atEdge,
+      nearbyCreature: nearby ? `${nearby.species.commonName} (${Math.round(nearby.dist)}m) — press E` : null,
     };
   }
 }

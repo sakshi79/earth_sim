@@ -4,31 +4,37 @@ import type { TerrainWindow } from './terrainWindow.ts';
 import { latLonToLocal } from './terrainWindow.ts';
 
 const ROAD_COLORS: Record<string, number> = {
-  motorway: 0xe8d44d,
-  trunk: 0xe8d44d,
-  primary: 0xf0e6c0,
-  secondary: 0xf0e6c0,
-  tertiary: 0xddd5c0,
-  residential: 0xcccccc,
-  service: 0xaaaaaa,
-  track: 0xb09070,
-  path: 0xc4a882,
-  footway: 0xc4a882,
-  cycleway: 0x8888dd,
+  motorway: 0xf0a830,
+  trunk: 0xf0a830,
+  primary: 0x404040,
+  secondary: 0x505050,
+  tertiary: 0x585858,
+  residential: 0x606060,
+  service: 0x686868,
+  track: 0x8a7a60,
+  path: 0x9a8a6a,
+  footway: 0x9a8a6a,
+  cycleway: 0x4466aa,
+  waterway_river: 0x3a7abd,
+  waterway_canal: 0x4a8acd,
+  waterway_stream: 0x5a9add,
 };
 
 const ROAD_WIDTH: Record<string, number> = {
-  motorway: 6,
-  trunk: 5,
-  primary: 4.5,
-  secondary: 4,
-  tertiary: 3.5,
-  residential: 3,
-  service: 2.5,
-  track: 2,
-  path: 1.5,
-  footway: 1.5,
-  cycleway: 2,
+  motorway: 16,
+  trunk: 14,
+  primary: 12,
+  secondary: 10,
+  tertiary: 8,
+  residential: 7,
+  service: 5,
+  track: 3,
+  path: 2.5,
+  footway: 2.5,
+  cycleway: 3,
+  waterway_river: 14,
+  waterway_canal: 8,
+  waterway_stream: 4,
 };
 
 /** Roads and paths drawn as flat ribbons on the terrain. */
@@ -56,7 +62,7 @@ export class Roads {
       const points: THREE.Vector3[] = [];
       for (const node of road.geometry) {
         const { x, z } = latLonToLocal(w, node.lat, node.lon);
-        const y = heightAt(x, z) + 0.15;
+        const y = heightAt(x, z) + 0.05;
         points.push(new THREE.Vector3(x, y, z));
       }
 
@@ -82,26 +88,37 @@ export class Roads {
       }
     }
 
+    let totalVerts = 0;
     for (const [type, batch] of batches) {
       if (batch.vertCount === 0) continue;
+      totalVerts += batch.vertCount;
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
       geometry.setIndex(batch.indices);
       geometry.computeVertexNormals();
+      const color = new THREE.Color(ROAD_COLORS[type] ?? 0xbbbbbb);
       const mesh = new THREE.Mesh(
         geometry,
         new THREE.MeshStandardMaterial({
-          color: ROAD_COLORS[type] ?? 0xbbbbbb,
-          roughness: 0.95,
+          color,
+          emissive: color,
+          emissiveIntensity: 0.5,
+          roughness: 0.85,
           metalness: 0,
           polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
           side: THREE.DoubleSide,
         }),
       );
       mesh.receiveShadow = true;
+      mesh.renderOrder = 2;
       this.group.add(mesh);
+    }
+    console.log(`Roads: ${totalVerts} vertices in ${batches.size} batches, ${this.group.children.length} meshes`);
+    if (this.group.children.length > 0) {
+      const box = new THREE.Box3().setFromObject(this.group);
+      console.log('Roads bounding box:', box.min.toArray(), 'to', box.max.toArray());
     }
   }
 

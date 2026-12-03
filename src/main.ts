@@ -208,7 +208,7 @@ async function boot(): Promise<void> {
       globe.pause();
       app.hidden = overlay.hidden = true;
       world.hidden = false;
-      location = new LocationView(world, data, { oceanNearby, landscape: target.landscape });
+      location = new LocationView(world, data, { oceanNearby });
       location.start();
       const landscape = target.landscape ? landscapeLabels[target.landscape] : null;
       locationUi.show({

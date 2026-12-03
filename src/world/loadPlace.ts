@@ -118,6 +118,7 @@ async function loadLive(lat: number, lon: number, onProgress?: (p: LoadProgress)
     }
     onProgress?.({ stage: 'imagery', done: ++done, total: imageryTiles.length });
   });
+
   const imagery = loaded > 0 ? canvas : null;
   return { window, heights, imagery, imageryCredit: imagery ? liveImagery.credit : null, source: 'live' };
 }

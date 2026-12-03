@@ -4,6 +4,8 @@
 export const SEA_LEVEL = 0;
 export const WALK_SPEED = 1.4;
 export const RUN_SPEED = 5;
+export const DRIVE_SPEED = 18;
+export const DRIVE_FAST_SPEED = 35;
 export const SWIM_SPEED = 1;
 export const SWIM_FAST_SPEED = 1.8;
 export const DIVE_SPEED = 1;
@@ -67,6 +69,7 @@ export interface MoveInput {
   down: boolean;
   /** Horizontal unit vector the camera looks along; movement is relative to it. */
   forward: { x: number; z: number };
+  driving?: boolean;
 }
 
 export function spawnState(x: number, z: number, world: WorldQuery): PlayerState {
@@ -102,7 +105,8 @@ export function stepPlayer(s: PlayerState, input: MoveInput, dt: number, world: 
   }
 
   const swimming = s.mode === 'swim';
-  const speed = amount * (swimming ? (input.run ? SWIM_FAST_SPEED : SWIM_SPEED) : input.run ? RUN_SPEED : WALK_SPEED);
+  const driving = input.driving === true && !swimming;
+  const speed = amount * (swimming ? (input.run ? SWIM_FAST_SPEED : SWIM_SPEED) : driving ? (input.run ? DRIVE_FAST_SPEED : DRIVE_SPEED) : input.run ? RUN_SPEED : WALK_SPEED);
   if (amount > 0.05) s.heading = turnToward(s.heading, Math.atan2(dx, dz), TURN_RATE * dt);
 
   // Horizontal move, blocked by slopes steeper than MAX_GRADE when on foot.
@@ -111,7 +115,7 @@ export function stepPlayer(s: PlayerState, input: MoveInput, dt: number, world: 
   if (speed > 0) {
     const nx = s.x + dx * speed * dt;
     const nz = s.z + dz * speed * dt;
-    if (swimming || s.mode === 'air' || walkable(s.x, s.z, nx, nz, world)) {
+    if (swimming || s.mode === 'air' || driving || walkable(s.x, s.z, nx, nz, world)) {
       s.x = nx;
       s.z = nz;
     } else if (walkable(s.x, s.z, nx, s.z, world)) {

@@ -2,18 +2,19 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { waterness } from '../data/globeMaps.ts';
 import { fetchNearbySpecies } from '../data/inaturalist.ts';
-import { queryRoads, queryPOIs } from '../data/overpass.ts';
-import type { LandscapeType } from '../geo/landscape.ts';
+import { queryOverpass } from '../data/overpass.ts';
+import { queryVectorTiles } from '../data/vectorTiles.ts';
 import type { WorldQuery } from '../player/movement.ts';
 import { Buildings, buildingsAvailable } from './buildings.ts';
 import { CreatureSystem } from './creatures.ts';
+import { GroundOverlays } from './groundOverlays.ts';
+import { MapBuildings } from './mapBuildings.ts';
 import type { PlaceData } from './loadPlace.ts';
 import { POILabels } from './pois.ts';
 import { Roads } from './roads.ts';
-import type { Site } from './scatter.ts';
-import { Vegetation } from './vegetation.ts';
 import {
   atSolarTime,
+  latLonToLocal,
   localToPixel,
   pixelToLocal,
   sampleGrid,
@@ -42,8 +43,6 @@ export interface LocationOptions {
   date?: Date;
   /** Vertical exaggeration of the terrain (1 = true scale). */
   exaggeration?: number;
-  /** Coarse landscape type, which decides what grows here. */
-  landscape?: LandscapeType | null;
 }
 
 /**
@@ -62,11 +61,16 @@ export class LocationView {
   /** Called every frame before rendering, with the step in seconds. */
   onFrame: ((dt: number) => void) | null = null;
 
-  /** Pushes a point out of solid vegetation (rocks, tree trunks). */
+  /** Pushes a point out of solid obstacles (buildings). */
   pushOutOfVegetation(x: number, z: number, radius: number): { x: number; z: number } {
-    return this.vegetation.pushOut(x, z, radius);
+    if (this.mapBuildings) return this.mapBuildings.pushOut(x, z, radius);
+    return { x, z };
   }
   get creatures(): CreatureSystem | null { return this._creatures; }
+  /** Best spawn point found on a road, or (0,0) if none loaded yet. */
+  readonly spawnPoint = { x: 0, z: 0 };
+  /** Resolves when map data (roads/POIs) finish loading with the spawn point on a road. */
+  readonly mapReady: Promise<void>;
   /** Where the action is (the player): vegetation and sun shadows centre here. */
   readonly focus = new THREE.Vector3();
 
@@ -75,12 +79,13 @@ export class LocationView {
   private readonly date: Date;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly mask: Uint8Array;
-  private readonly vegetation: Vegetation;
   private buildings: Buildings | null = null;
+  private mapBuildings: MapBuildings | null = null;
+  private pendingFootprints: import('../data/overpass.ts').BuildingFootprint[] | null = null;
+  private groundOverlays: GroundOverlays | null = null;
   private roads: Roads | null = null;
   private poiLabels: POILabels | null = null;
   private _creatures: CreatureSystem | null = null;
-  private readonly imageryPixels: { data: Uint8ClampedArray; size: number } | null;
   private readonly sunDirection = new THREE.Vector3(0, 1, 0);
   private underwater = false;
   private lastFrameMs: number | null = null;
@@ -99,6 +104,7 @@ export class LocationView {
   private readonly bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   private readonly halfSize: number;
   private readonly resizeObserver: ResizeObserver;
+  private resolveMapReady!: () => void;
   private daylight = 1;
 
   constructor(container: HTMLElement, data: PlaceData, options: LocationOptions) {
@@ -144,21 +150,17 @@ export class LocationView {
     this.scene.add(this.createApron(apronY));
     if (this.hasSea) this.scene.add(this.createSea(mask));
 
-    // Grass, rocks and trees, placed where the imagery shows them and tinted to match it.
-    this.imageryPixels = readPixels(data.imagery);
-    this.vegetation = new Vegetation(
-      { landscape: options.landscape ?? null, lat: w.lat, lon: w.lon },
-      { site: (x, z) => this.siteAt(x, z) },
-    );
-    this.scene.add(this.vegetation.group);
 
     // Buildings (Cesium OSM Buildings via 3D Tiles), roads, and POI labels load in the background.
     if (buildingsAvailable()) {
       this.buildings = new Buildings(w.lat, w.lon, this.camera, this.renderer);
+      this.buildings.setHeightAt((x, z) => this.heightAt(x, z));
+      this.buildings.onFailed(() => this.fallbackToMapBuildings(w));
       this.scene.add(this.buildings.group);
     }
+    this.mapReady = new Promise((resolve) => { this.resolveMapReady = resolve; });
     const bounds = windowBounds(w);
-    this.loadOverpassData(bounds, w);
+    this.loadMapData(bounds, w);
     this.loadWildlife(w.lat, w.lon);
 
     // Sky and light.
@@ -270,6 +272,8 @@ export class LocationView {
     this.onFrame = null;
     this.resizeObserver.disconnect();
     this.buildings?.dispose();
+    this.mapBuildings?.dispose();
+    this.groundOverlays?.dispose();
     this.roads?.dispose();
     this.poiLabels?.dispose();
     this._creatures?.dispose();
@@ -288,28 +292,69 @@ export class LocationView {
     this.renderer.domElement.remove();
   }
 
-  private loadOverpassData(
+  private loadMapData(
     bounds: { south: number; west: number; north: number; east: number },
     w: import('./terrainWindow.ts').TerrainWindow,
   ): void {
     const heightAt = (x: number, z: number) => this.heightAt(x, z);
-    queryRoads(bounds.south, bounds.west, bounds.north, bounds.east)
-      .then((roads) => {
-        this.roads = new Roads(roads, w, heightAt);
-        this.scene.add(this.roads.group);
+    const addToScene = ({ roads, pois, buildings, areas }: import('../data/overpass.ts').OverpassResult) => {
+      console.log(`Map data: ${roads.length} roads, ${pois.length} POIs, ${buildings?.length ?? 0} buildings, ${areas?.length ?? 0} areas`);
+      if (areas && areas.length > 0) {
+        this.groundOverlays = new GroundOverlays(areas, w, heightAt);
+        this.scene.add(this.groundOverlays.group);
+      }
+      this.roads = new Roads(roads, w, heightAt);
+      this.scene.add(this.roads.group);
+      this.poiLabels = new POILabels(pois, w, heightAt);
+      this.scene.add(this.poiLabels.group);
+      if (buildings && buildings.length > 0) {
+        if (!this.buildings || this.buildings.failed) {
+          const mb = new MapBuildings(buildings, w, heightAt);
+          this.mapBuildings = mb;
+          this.scene.add(mb.group);
+        } else {
+          this.pendingFootprints = buildings;
+        }
+      }
+      // Find a road point near center so the player spawns on a street, not inside a building.
+      let bestDist = Infinity;
+      for (const road of roads) {
+        for (const node of road.geometry) {
+          const p = latLonToLocal(w, node.lat, node.lon);
+          const d = p.x * p.x + p.z * p.z;
+          if (d < bestDist) {
+            bestDist = d;
+            this.spawnPoint.x = p.x;
+            this.spawnPoint.z = p.z;
+          }
+        }
+      }
+      this.resolveMapReady();
+    };
+    console.log('Loading map data for bounds:', bounds);
+    queryVectorTiles(bounds.south, bounds.west, bounds.north, bounds.east)
+      .then(addToScene)
+      .catch((e) => {
+        console.warn('Vector tiles failed, trying Overpass:', e);
+        return queryOverpass(bounds.south, bounds.west, bounds.north, bounds.east).then(addToScene);
       })
-      .catch((e) => console.warn('Roads unavailable:', e));
-    queryPOIs(bounds.south, bounds.west, bounds.north, bounds.east)
-      .then((pois) => {
-        this.poiLabels = new POILabels(pois, w, heightAt);
-        this.scene.add(this.poiLabels.group);
-      })
-      .catch((e) => console.warn('POI labels unavailable:', e));
+      .catch((e) => { console.warn('Roads/POIs unavailable:', e); this.resolveMapReady(); });
+  }
+
+  private fallbackToMapBuildings(w: import('./terrainWindow.ts').TerrainWindow): void {
+    if (this.mapBuildings || !this.pendingFootprints) return;
+    console.log(`Buildings: Cesium failed, falling back to ${this.pendingFootprints.length} vector tile footprints`);
+    const heightAt = (x: number, z: number) => this.heightAt(x, z);
+    const mb = new MapBuildings(this.pendingFootprints, w, heightAt);
+    this.mapBuildings = mb;
+    this.scene.add(mb.group);
+    this.pendingFootprints = null;
   }
 
   private loadWildlife(lat: number, lon: number): void {
     fetchNearbySpecies(lat, lon, { aquatic: this.hasSea })
       .then((species) => {
+        console.log(`Wildlife: ${species.length} species fetched, placing creatures`);
         this._creatures = new CreatureSystem(species, this.world);
         this.scene.add(this._creatures.group);
       })
@@ -320,7 +365,6 @@ export class LocationView {
     const dt = this.lastFrameMs === null ? 0 : Math.min(0.1, (timeMs - this.lastFrameMs) / 1000);
     this.lastFrameMs = timeMs;
     this.onFrame?.(dt);
-    this.vegetation.update(this.focus.x, this.focus.z);
     this.buildings?.update();
     this.poiLabels?.update(this.camera.position);
     this._creatures?.update(dt, this.focus.x, this.focus.z);
@@ -359,24 +403,6 @@ export class LocationView {
     this.scene.environmentIntensity = 0.08 + 0.27 * this.daylight;
   }
 
-  /** What the vegetation scatter needs to know about a spot, or null outside the area. */
-  private siteAt(x: number, z: number): Site | null {
-    const { minX, maxX, minZ, maxZ } = this.bounds;
-    if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
-    const height = this.heightAt(x, z);
-    const slope = Math.hypot(this.heightAt(x + 2, z) - this.heightAt(x - 2, z), this.heightAt(x, z + 2) - this.heightAt(x, z - 2)) / 4;
-    let rgb: [number, number, number] = [110, 110, 90];
-    if (this.imageryPixels) {
-      const { px, py } = localToPixel(this.data.window, x, z);
-      const scale = this.imageryPixels.size / this.data.window.sizePx;
-      const i = Math.min(this.imageryPixels.size - 1, Math.max(0, Math.floor(px * scale)));
-      const j = Math.min(this.imageryPixels.size - 1, Math.max(0, Math.floor(py * scale)));
-      const k = (j * this.imageryPixels.size + i) * 4;
-      const d = this.imageryPixels.data;
-      rgb = [d[k], d[k + 1], d[k + 2]];
-    }
-    return { height, slope, water: this.waterAt(x, z), rgb };
-  }
 
   /** Height of whatever the camera could hit: the ground, or the sea surface over water. */
   private surfaceAt(x: number, z: number): number {
@@ -577,12 +603,6 @@ function hashNoise(i: number, j: number, seed: number): number {
   return (h >>> 0) / 4294967296;
 }
 
-/** The imagery's RGBA pixels (square), for colour lookups. */
-function readPixels(imagery: HTMLCanvasElement | null): { data: Uint8ClampedArray; size: number } | null {
-  if (!imagery) return null;
-  const context = imagery.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
-  return { data: context.getImageData(0, 0, imagery.width, imagery.height).data, size: imagery.width };
-}
 
 /** 1 where the imagery looks like water, per terrain pixel (imagery scaled to size × size). */
 function waterPixels(imagery: HTMLCanvasElement | null, size: number): Uint8Array | null {

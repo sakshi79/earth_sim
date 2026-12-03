@@ -704,3 +704,10 @@ input {
 }
 .place-progress .star { color: var(--accent); }
 .place-progress .star-empty { opacity: 0.3; }
+
+.creature-hint {
+  font-size: 0.8rem;
+  color: var(--accent);
+  margin: 2px 0 0;
+  font-weight: 600;
+}
